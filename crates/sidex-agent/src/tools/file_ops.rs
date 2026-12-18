@@ -48,6 +48,7 @@ pub fn write_file(args: &Args, ctx: &ToolContext) -> Result<String> {
         fs::create_dir_all(parent)?;
     }
     fs::write(&path, content)?;
+    super::context::cache_invalidate(&path);
     Ok(format!("wrote {} ({} bytes)", path, content.len()))
 }
 
@@ -174,9 +175,11 @@ pub fn delete_file(args: &Args, ctx: &ToolContext) -> Result<String> {
     }
     if p.is_dir() {
         fs::remove_dir_all(&path)?;
+        super::context::cache_invalidate(&path);
         Ok(format!("Deleted directory: {path}"))
     } else {
         fs::remove_file(&path)?;
+        super::context::cache_invalidate(&path);
         Ok(format!("Deleted file: {path}"))
     }
 }

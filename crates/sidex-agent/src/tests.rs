@@ -251,4 +251,68 @@ mod tests {
         assert!(resp.output.contains("image/png"));
         assert!(resp.output.contains("base64_data"));
     }
+
+    #[test]
+    fn test_read_file_invalidates_cache_after_edit_write_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        fs::write(dir.path().join("demo.txt"), "initial").unwrap();
+
+        // Initialize workspace index + predictive FileCache
+        let resp = execute(&req("context_index", "{}"), &c);
+        assert!(
+            resp.error.is_empty(),
+            "context_index failed: {}",
+            resp.error
+        );
+
+        // First read populates FileCache
+        let resp = execute(&req("read_file", r#"{"path":"demo.txt"}"#), &c);
+        assert!(resp.error.is_empty(), "{}", resp.error);
+        assert!(resp.output.contains("initial"));
+
+        // edit_file must invalidate cache
+        let resp = execute(
+            &req(
+                "edit_file",
+                r#"{"path":"demo.txt","old_string":"initial","new_string":"edited!"}"#,
+            ),
+            &c,
+        );
+        assert!(resp.error.is_empty(), "{}", resp.error);
+
+        let resp = execute(&req("read_file", r#"{"path":"demo.txt"}"#), &c);
+        assert!(resp.error.is_empty(), "{}", resp.error);
+        assert!(
+            resp.output.contains("edited!"),
+            "expected updated content after edit_file, got: {}",
+            resp.output
+        );
+
+        // write_file must invalidate cache (even with identical byte length)
+        let resp = execute(
+            &req("write_file", r#"{"path":"demo.txt","content":"written"}"#),
+            &c,
+        );
+        assert!(resp.error.is_empty(), "{}", resp.error);
+
+        let resp = execute(&req("read_file", r#"{"path":"demo.txt"}"#), &c);
+        assert!(resp.error.is_empty(), "{}", resp.error);
+        assert!(
+            resp.output.contains("written"),
+            "expected updated content after write_file, got: {}",
+            resp.output
+        );
+
+        // delete_file must invalidate cache so read_file errors instead of returning stale content
+        let resp = execute(&req("delete_file", r#"{"path":"demo.txt"}"#), &c);
+        assert!(resp.error.is_empty(), "{}", resp.error);
+
+        let resp = execute(&req("read_file", r#"{"path":"demo.txt"}"#), &c);
+        assert!(
+            !resp.error.is_empty(),
+            "expected error reading deleted file, got output: {}",
+            resp.output
+        );
+    }
 }
