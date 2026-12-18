@@ -46,6 +46,16 @@ pub fn cache_get(path: &str) -> Option<String> {
     state.file_cache.get(path).map(str::to_string)
 }
 
+/// Called after file writes, edits, or deletes to evict stale cached content.
+pub fn cache_invalidate(path: &str) {
+    let Ok(mut guard) = index_lock().lock() else {
+        return;
+    };
+    if let Some(state) = guard.as_mut() {
+        state.file_cache.invalidate(path);
+    }
+}
+
 /// Called by `file_ops::read_file` after a successful read to record the access,
 /// generate predictions, and pre-fetch into the cache on a background thread.
 pub fn notify_file_read(abs_path: &str, content: &str) {

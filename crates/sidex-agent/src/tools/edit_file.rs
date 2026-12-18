@@ -35,6 +35,7 @@ pub fn run(args: &Args, ctx: &ToolContext) -> Result<String> {
     };
 
     fs::write(&path, &updated)?;
+    super::context::cache_invalidate(&path);
     Ok(format!("edited {} ({} replacement(s))", path, count))
 }
 
@@ -80,6 +81,7 @@ pub fn multi_edit(args: &Args, ctx: &ToolContext) -> Result<String> {
     }
 
     fs::write(&path, &content)?;
+    super::context::cache_invalidate(&path);
     Ok(format!(
         "applied {}/{} edits to {}",
         applied,
