@@ -251,4 +251,42 @@ mod tests {
         assert!(resp.output.contains("image/png"));
         assert!(resp.output.contains("base64_data"));
     }
+
+    #[test]
+    fn test_shell_large_output_does_not_deadlock() {
+        let dir = tempfile::tempdir().unwrap();
+        // Write >128 KB to a file and print it via the shell tool to exceed OS pipe buffers
+        let payload = "x".repeat(130_000);
+        fs::write(dir.path().join("big.txt"), &payload).unwrap();
+
+        #[cfg(windows)]
+        let cmd = r#"{"command":"type big.txt","timeout":5}"#;
+        #[cfg(not(windows))]
+        let cmd = r#"{"command":"cat big.txt","timeout":5}"#;
+
+        let resp = execute(&req("shell", cmd), &ctx(dir.path()));
+        assert!(resp.error.is_empty(), "error: {}", resp.error);
+        assert!(
+            resp.output.ends_with("...(truncated)"),
+            "expected truncated output"
+        );
+    }
+
+    #[test]
+    fn test_shell_timeout_kills_process() {
+        let dir = tempfile::tempdir().unwrap();
+
+        #[cfg(windows)]
+        let cmd = r#"{"command":"ping -n 10 127.0.0.1 >nul","timeout":1}"#;
+        #[cfg(not(windows))]
+        let cmd = r#"{"command":"sleep 10","timeout":1}"#;
+
+        let resp = execute(&req("shell", cmd), &ctx(dir.path()));
+        assert!(
+            resp.error.contains("timed out"),
+            "expected timeout error, got error={:?}, output={:?}",
+            resp.error,
+            resp.output
+        );
+    }
 }
