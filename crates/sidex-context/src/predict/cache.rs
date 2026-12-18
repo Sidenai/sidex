@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 /// An LRU-bounded file-content cache for predictive pre-fetching.
 ///
@@ -11,9 +11,25 @@ pub struct FileCache {
     current_size: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: SystemTime,
+    len: u64,
+}
+
+fn file_stamp(path: &str) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    Some(FileStamp {
+        modified,
+        len: meta.len(),
+    })
+}
+
 struct CacheEntry {
     content: String,
     accessed_at: Instant,
+    disk_stamp: Option<FileStamp>,
 }
 
 /// Statistics snapshot for observability.
@@ -48,7 +64,22 @@ impl FileCache {
 
     /// Retrieve cached content. Returns `None` on miss and updates access time
     /// on hit (for LRU tracking).
+    ///
+    /// If the entry was backed by a file on disk, verifies its modification
+    /// timestamp and size first; stale or deleted files are evicted and return
+    /// `None`.
     pub fn get(&mut self, path: &str) -> Option<&str> {
+        let is_stale = self
+            .entries
+            .get(path)
+            .and_then(|e| e.disk_stamp)
+            .is_some_and(|cached| file_stamp(path) != Some(cached));
+
+        if is_stale {
+            self.invalidate(path);
+            return None;
+        }
+
         if let Some(entry) = self.entries.get_mut(path) {
             entry.accessed_at = Instant::now();
             Some(&entry.content)
@@ -74,12 +105,14 @@ impl FileCache {
             self.current_size -= old.content.len();
         }
 
+        let disk_stamp = file_stamp(&path);
         self.current_size += size;
         self.entries.insert(
             path,
             CacheEntry {
                 content,
                 accessed_at: Instant::now(),
+                disk_stamp,
             },
         );
 
@@ -214,5 +247,40 @@ mod tests {
         assert_eq!(stats.entry_count, 2);
         assert_eq!(stats.current_size_bytes, 10);
         assert_eq!(stats.max_size_bytes, 10 * 1024 * 1024);
+    }
+
+    #[test]
+    fn evicts_entry_when_file_modified_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.txt");
+        let path_str = file.to_string_lossy().to_string();
+        std::fs::write(&file, "v1").unwrap();
+
+        let mut cache = FileCache::new(1);
+        cache.insert(path_str.clone(), "v1".into());
+        assert_eq!(cache.get(&path_str), Some("v1"));
+
+        // Modify file on disk (different length guarantees stamp change even within same mtime tick)
+        std::fs::write(&file, "v2-updated").unwrap();
+        assert_eq!(cache.get(&path_str), None);
+        assert!(!cache.contains(&path_str));
+        assert_eq!(cache.stats().current_size_bytes, 0);
+    }
+
+    #[test]
+    fn evicts_entry_when_file_deleted_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("gone.txt");
+        let path_str = file.to_string_lossy().to_string();
+        std::fs::write(&file, "hello").unwrap();
+
+        let mut cache = FileCache::new(1);
+        cache.insert(path_str.clone(), "hello".into());
+        assert_eq!(cache.get(&path_str), Some("hello"));
+
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(cache.get(&path_str), None);
+        assert!(!cache.contains(&path_str));
+        assert_eq!(cache.stats().current_size_bytes, 0);
     }
 }
